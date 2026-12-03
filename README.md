@@ -31,8 +31,8 @@ narrowed to chosen videos and pieces.
 | `PUT /api/v1/video` | DB | Update a video. Only the fields sent |
 | `DELETE /api/v1/video` | DB + Milvus | Delete a video. Files, analysis results and compositions go by CASCADE; vectors from Milvus. 409 if a job is in progress |
 | `POST /api/v1/video_file` | agent-stt `POST /api/v1/pre_svc` | Attach a file and start analysis (download → ffmpeg extraction → STT). 409 if a job is in progress |
-| `POST /api/v1/compose` | agent-compose `POST /api/v1/compose` | Accept a query-driven highlight composition. Result goes to `callback_url`. 409 when the number of running compositions reaches the cap (`_MAX_BUSY` in `compose.py`) |
-| `POST /api/v1/compose_ad` | agent-compose `POST /api/v1/compose-ad` | Accept an ad-break composition for one video `{v_id, ad_items[{ad_cate_id, ad_item_id}]}`. 409 if that `v_id` is already running or the running count reaches the cap (`_MAX_BUSY` in `compose_ad.py`). No callback — poll `status_compose_ad` |
+| `POST /api/v1/compose` | agent-compose `POST /api/v1/compose` | Accept a query-driven highlight composition. Result goes to `callback_url`. 409 when the number of running compositions reaches the cap (`COMPOSE_MAX_BUSY` in `.env`) |
+| `POST /api/v1/compose_ad` | agent-compose `POST /api/v1/compose-ad` | Accept an ad-break composition for one video `{v_id, ad_items[{ad_cate_id, ad_item_id}]}`. 409 if that `v_id` is already running or the running count reaches the cap (`COMPOSE_AD_MAX_BUSY` in `.env`). No callback — poll `status_compose_ad` |
 | `GET /api/v1/status` | DB | Subtitle pipeline status (t_video_file) |
 | `GET /api/v1/status_compose` | DB | Composition status (t_compose) |
 | `GET /api/v1/status_compose_ad` | DB | Ad composition status (t_compose_ad). `?comp_ad_id=` |
@@ -137,7 +137,7 @@ forwarded and gets 409, with that row's `status_code` / `status_name` in the bod
 
 The response is the backend's, untouched: `{"comp_id": 7, "code": 0, "result": "OK"}` — `code` `0` accepted / `-1` rejected.
 Composition takes 1–3 minutes, so POST only accepts and returns immediately. The result is
-posted to `callback_url` on completion. If the number of `t_compose` rows in progress reaches the cap (`_MAX_BUSY` in `compose.py`)
+posted to `callback_url` on completion. If the number of `t_compose` rows in progress reaches the cap (`COMPOSE_MAX_BUSY` in `.env`)
 (`status_code` between 4001 and 4090, exclusive) the request is not forwarded and gets 409, with a
 `reason` and that row's `status_code` / `status_name` in the body.
 
@@ -157,7 +157,7 @@ posted to `callback_url` on completion. If the number of `t_compose` rows in pro
 The response is the backend's, untouched: `{"comp_ad_id": 7, "code": 0, "result": "OK"}` — `code` `0` accepted / `-1` rejected.
 There is no callback — poll `GET /api/v1/status_compose_ad`.
 If that `v_id` is already in progress (`status_code` between 5001 and 5090, exclusive), or the number
-of `t_compose_ad` rows in progress reaches the cap (`_MAX_BUSY` in `compose_ad.py`), the request is not
+of `t_compose_ad` rows in progress reaches the cap (`COMPOSE_AD_MAX_BUSY` in `.env`), the request is not
 forwarded and gets 409, with a `reason` and that row's `status_code` / `status_name` in the body.
 
 ### `GET /api/v1/status?v_id=1012&stream_id=VOD` — subtitle pipeline status
@@ -224,8 +224,8 @@ function opens its own `with connect()`).
   "clear (`null`)" are distinct.
 - **Busy rejection** — `t_video_file` / `t_compose` / `t_compose_ad` are checked once before forwarding;
   409 if a job is in progress. The ranges live in one place each: `t_video_file.BUSY_WHERE` /
-  `compose._BUSY_WHERE` / `compose_ad._BUSY_WHERE`. The concurrency caps are `compose._MAX_BUSY` /
-  `compose_ad._MAX_BUSY`.
+  `compose._BUSY_WHERE` / `compose_ad._BUSY_WHERE`. The concurrency caps are `COMPOSE_MAX_BUSY` /
+  `COMPOSE_AD_MAX_BUSY` in `.env`.
 - **Delete = CASCADE + Milvus** — in the DB, `t_video_group → t_video → t_video_file → analysis results /
   compositions` are all FK CASCADE, so only the parent row is deleted. Milvus has no FKs, so `vdb.delete`
   removes vectors separately. Milvus goes first, then the DB — if the DB step fails, calling again cleans
@@ -245,7 +245,7 @@ function opens its own `with connect()`).
 ## Configuration (.env)
 
 Copy `.env.example` to `.env` and fill it in. Every key `config.py` reads must be present — a
-missing one kills startup.
+missing one kills startup (except the `*_MAX_BUSY` keys, which have defaults).
 
 | Key | Description |
 |---|---|
@@ -254,6 +254,7 @@ missing one kills startup.
 | `MILVUS_URI` / `MILVUS_DB` | Milvus, e.g. `http://10.0.0.1:19530` / `sm_db_dev2`. Collection names live in `lib/vdb/vdb.py` |
 | `STT_UPSTREAM` | agent-stt server array, e.g. `["http://10.0.0.1:19010", "http://10.0.0.2:19010"]` |
 | `COMPOSE_UPSTREAM` | agent-compose server array, e.g. `["http://127.0.0.1:8084"]` |
+| `COMPOSE_MAX_BUSY` / `COMPOSE_AD_MAX_BUSY` | optional. Concurrency caps for compose / compose_ad — 409 once the running count reaches the cap. Default 3 / 2. Match what the backend accepts (number of `COMPOSE_UPSTREAM` servers × agent-compose's `COMPOSE_CONCURRENCY`) |
 
 Backend **paths** (`/api/v1/pre_svc`, `/api/v1/compose`, `/api/v1/compose-ad`) live in `config.py`, not `.env`.
 

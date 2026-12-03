@@ -18,7 +18,7 @@ POST /api/v1/compose_ad
 
   409 (뒷단에 안 넘김)
     같은 v_id 가 편성 중 (status_code 5001 초과 5090 미만)
-    편성 중 행이 _MAX_BUSY 건 이상
+    편성 중 행이 config.COMPOSE_AD_MAX_BUSY 건 이상
 --------------------------------------------------------------------------
   완료 통보 없음 — GET /api/v1/status_compose_ad?comp_ad_id= 로 본다.
 """
@@ -38,8 +38,6 @@ log = get_logger(__name__)
 
 # 편성 중으로 보는 status_code 범위 (초과, 미만) — 5010 PREPARE ~ 5030 MATCH. 5000 완료 / 5001 지점 없음 / 5900 실패는 뺀다.
 _BUSY_WHERE = "AND (a.status_code > 5001 AND a.status_code < 5090)"
-# 동시에 돌릴 수 있는 광고 편성 수 — 편성 중인 행이 이 수 이상이면 거절. 여기서 조정한다.
-_MAX_BUSY = 2
 # 한 요청에 넣을 수 있는 광고 줄 수 상한 (무한정 받지 않기 위해서)
 _ITEMS_MAX = 20
 
@@ -96,19 +94,19 @@ def compose_ad(req: ReqComposeAd, request: Request):
             },
         )
 
-    # 편성 중인 행이 _MAX_BUSY 건 이상이면 뒷단에 안 넘기고 거절
+    # 편성 중인 행이 상한(.env 의 COMPOSE_AD_MAX_BUSY) 이상이면 뒷단에 안 넘기고 거절
     busy = t_compose_ad.select_compose_ads(where_query=_BUSY_WHERE)
-    if len(busy) >= _MAX_BUSY:
+    if len(busy) >= config.COMPOSE_AD_MAX_BUSY:
         b = busy[0]
         log.warning(
-            f"compose_ad 거절: 편성 중 {len(busy)}건 (최대 {_MAX_BUSY}) — v_id={b['v_id']} "
+            f"compose_ad 거절: 편성 중 {len(busy)}건 (최대 {config.COMPOSE_AD_MAX_BUSY}) — v_id={b['v_id']} "
             f"comp_ad_id={b['comp_ad_id']} status_code={b['status_code']}({b['status_name']})"
         )
         return JSONResponse(
             status_code=409,
             content={
                 "v_id": req.v_id, "code": -1, "result": "fail",
-                "reason": f"편성 중 {len(busy)}건 (최대 {_MAX_BUSY})",
+                "reason": f"편성 중 {len(busy)}건 (최대 {config.COMPOSE_AD_MAX_BUSY})",
                 "status_code": b["status_code"], "status_name": b["status_name"],
             },
         )

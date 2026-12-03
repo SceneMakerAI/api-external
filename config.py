@@ -36,6 +36,10 @@ STT_PATH_PRE = "/api/v1/pre_svc"      # 외부 /api/v1/video_file → agent-stt 
 COMPOSE_UPSTREAM: list[str] = json.loads(os.getenv("COMPOSE_UPSTREAM"))
 COMPOSE_PATH = "/api/v1/compose"        # 외부 POST /api/v1/compose (편성 접수) → agent-compose.
 COMPOSE_AD_PATH = "/api/v1/compose-ad"  # 외부 POST /api/v1/compose_ad (광고 지점 접수) → agent-compose
+# 동시 편성 상한 — 편성 중인 행이 이 수 이상이면 뒷단에 안 넘기고 409. .env 에 없으면 기본값.
+#   뒷단이 실제로 받는 양(COMPOSE_UPSTREAM 대수 × agent-compose 의 COMPOSE_CONCURRENCY)에 맞춘다.
+COMPOSE_MAX_BUSY = int(os.getenv("COMPOSE_MAX_BUSY", "3"))        # POST /api/v1/compose
+COMPOSE_AD_MAX_BUSY = int(os.getenv("COMPOSE_AD_MAX_BUSY", "2"))  # POST /api/v1/compose_ad
 
 
 # ── 프록시 타임아웃(초) — 뒷단은 접수 즉시 응답하므로 길게 잡을 이유가 없다.
