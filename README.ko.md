@@ -28,8 +28,8 @@
 | `PUT /api/v1/video` | DB | 영상 수정. 보낸 필드만 |
 | `DELETE /api/v1/video` | DB + Milvus | 영상 삭제. 파일·분석 결과·편성은 CASCADE, 벡터는 Milvus 에서. 공정 중이면 409 |
 | `POST /api/v1/video_file` | agent-stt `POST /api/v1/pre_svc` | 파일 등록 + 분석 시작 (download → ffmpeg 추출 → STT). 공정 중인 건이 있으면 409 |
-| `POST /api/v1/compose` | agent-compose `POST /api/v1/compose` | 질의 기반 하이라이트 편성 접수. 결과는 `callback_url` 로. 편성 중 건수가 상한(`compose.py` 의 `_MAX_BUSY`) 이상이면 409 |
-| `POST /api/v1/compose_ad` | agent-compose `POST /api/v1/compose-ad` | 광고 지점 편성 접수. 영상 1건 `{v_id, ad_items[{ad_cate_id, ad_item_id}]}`. 같은 `v_id` 가 편성 중이거나 편성 중 건수가 상한(`compose_ad.py` 의 `_MAX_BUSY`) 이상이면 409. 완료 통보 없음 — `status_compose_ad` 로 본다 |
+| `POST /api/v1/compose` | agent-compose `POST /api/v1/compose` | 질의 기반 하이라이트 편성 접수. 결과는 `callback_url` 로. 편성 중 건수가 상한(`.env` 의 `COMPOSE_MAX_BUSY`) 이상이면 409 |
+| `POST /api/v1/compose_ad` | agent-compose `POST /api/v1/compose-ad` | 광고 지점 편성 접수. 영상 1건 `{v_id, ad_items[{ad_cate_id, ad_item_id}]}`. 같은 `v_id` 가 편성 중이거나 편성 중 건수가 상한(`.env` 의 `COMPOSE_AD_MAX_BUSY`) 이상이면 409. 완료 통보 없음 — `status_compose_ad` 로 본다 |
 | `GET /api/v1/status` | DB | 자막 공정 상태 (t_video_file) |
 | `GET /api/v1/status_compose` | DB | 편성 상태 (t_compose) |
 | `GET /api/v1/status_compose_ad` | DB | 광고 편성 상태 (t_compose_ad). `?comp_ad_id=` |
@@ -126,7 +126,7 @@ Milvus(`sm_sport_baseball` / `sm_drama`) 의 벡터를 먼저 지우고, 그다�
 
 응답은 뒷단 것 그대로: `{"comp_id": 7, "code": 0, "result": "OK"}` — `code` 0 접수 / -1 거절.
 편성은 1~3분 걸리므로 접수만 하고 바로 응답한다. 완료 결과는 `callback_url` 로 통보된다.
-`t_compose` 에 편성 중(`status_code` 4001 초과 4090 미만) 행이 상한(`compose.py` 의 `_MAX_BUSY`) 이상이면 뒷단에 넘기지 않고 409 — 본문에 `reason` 과 그 행의 `status_code` / `status_name` 이 붙는다.
+`t_compose` 에 편성 중(`status_code` 4001 초과 4090 미만) 행이 상한(`.env` 의 `COMPOSE_MAX_BUSY`) 이상이면 뒷단에 넘기지 않고 409 — 본문에 `reason` 과 그 행의 `status_code` / `status_name` 이 붙는다.
 
 ### `POST /api/v1/compose_ad` → agent-compose `compose-ad` — 광고 지점 편성 접수
 
@@ -143,7 +143,7 @@ Milvus(`sm_sport_baseball` / `sm_drama`) 의 벡터를 먼저 지우고, 그다�
 
 응답은 뒷단 것 그대로: `{"comp_ad_id": 7, "code": 0, "result": "OK"}` — `code` 0 접수 / -1 거절.
 완료 통보는 없다 — `GET /api/v1/status_compose_ad` 로 본다.
-같은 `v_id` 가 편성 중(`status_code` 5001 초과 5090 미만)이거나, `t_compose_ad` 에 편성 중 행이 상한(`compose_ad.py` 의 `_MAX_BUSY`) 이상이면 뒷단에 넘기지 않고 409 — 본문에 `reason` 과 그 행의 `status_code` / `status_name` 이 붙는다.
+같은 `v_id` 가 편성 중(`status_code` 5001 초과 5090 미만)이거나, `t_compose_ad` 에 편성 중 행이 상한(`.env` 의 `COMPOSE_AD_MAX_BUSY`) 이상이면 뒷단에 넘기지 않고 409 — 본문에 `reason` 과 그 행의 `status_code` / `status_name` 이 붙는다.
 
 ### `GET /api/v1/status?v_id=1012&stream_id=VOD` — 자막 공정 상태
 
@@ -196,7 +196,7 @@ lib/
   요청 본문은 pydantic 모델로 형식만 검증하고(틀리면 뒷단에 안 가고 422), 통과하면 받은 본문 그대로 보낸다.
 - **등록은 미리 SELECT 로 검사하지 않는다** — FK 없음 / UNIQUE 중복은 DB 가 거르고, 그 IntegrityError 를 `http_util._INTEGRITY` 가 422 / 409 로 옮긴다. DB 메시지는 로그에만.
 - **수정은 보낸 필드만** — `model_dump(exclude_unset=True)`. '안 건드림' 과 '지움(`null`)' 을 구분한다.
-- **공정 중 거절** — 넘기기 전에 `t_video_file` / `t_compose` / `t_compose_ad` 를 한 번 보고, 공정 중이면 409. 범위는 `t_video_file.BUSY_WHERE` / `compose._BUSY_WHERE` / `compose_ad._BUSY_WHERE` 한 곳. 동시 상한은 `compose._MAX_BUSY` / `compose_ad._MAX_BUSY` 로 조정한다.
+- **공정 중 거절** — 넘기기 전에 `t_video_file` / `t_compose` / `t_compose_ad` 를 한 번 보고, 공정 중이면 409. 범위는 `t_video_file.BUSY_WHERE` / `compose._BUSY_WHERE` / `compose_ad._BUSY_WHERE` 한 곳. 동시 상한은 `.env` 의 `COMPOSE_MAX_BUSY` / `COMPOSE_AD_MAX_BUSY` 로 조정한다.
 - **삭제는 CASCADE + Milvus** — DB 는 `t_video_group → t_video → t_video_file → 분석 결과·편성` 이 전부 FK CASCADE 라 부모 한 행만 지운다.
   Milvus 는 FK 가 없어 `vdb.delete` 가 따로 지운다. 순서는 Milvus 먼저 → DB — DB 가 실패해도 다시 호출하면 둘 다 지워진다 (반대면 v_id 가 사라져 남은 벡터를 못 지운다).
 - **upstream 은 배열** — nginx `upstream` 블록처럼 `.env` 에 JSON 배열로 적는다. 여러 대면 라운드로빈.
@@ -207,7 +207,7 @@ lib/
 
 ## 설정 (.env)
 
-`.env.example` 를 복사해 `.env` 로 만들고 값을 채운다. `config.py` 가 읽는 키는 전부 있어야 한다 — 하나라도 빠지면 기동 시 죽는다.
+`.env.example` 를 복사해 `.env` 로 만들고 값을 채운다. `config.py` 가 읽는 키는 전부 있어야 한다 — 하나라도 빠지면 기동 시 죽는다 (기본값이 있는 `*_MAX_BUSY` 만 예외).
 
 | 키 | 설명 |
 |---|---|
@@ -216,6 +216,7 @@ lib/
 | `MILVUS_URI` / `MILVUS_DB` | Milvus. 예: `http://10.0.0.1:19530` / `sm_db_dev2`. 컬렉션 이름은 `lib/vdb/vdb.py` 가 갖는다 |
 | `STT_UPSTREAM` | agent-stt 서버 배열. 예: `["http://10.0.0.1:19010", "http://10.0.0.2:19010"]` |
 | `COMPOSE_UPSTREAM` | agent-compose 서버 배열. 예: `["http://127.0.0.1:8084"]` |
+| `COMPOSE_MAX_BUSY` / `COMPOSE_AD_MAX_BUSY` | 선택. compose / compose_ad 동시 편성 상한 — 편성 중 건수가 이 수 이상이면 409. 없으면 3 / 2. 뒷단이 받는 양(`COMPOSE_UPSTREAM` 대수 × agent-compose 의 `COMPOSE_CONCURRENCY`)에 맞춘다 |
 
 뒷단 **경로**(`/api/v1/pre_svc`, `/api/v1/compose`, `/api/v1/compose-ad`)는 `.env` 가 아니라 `config.py` 가 갖는다.
 
